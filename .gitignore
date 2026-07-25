@@ -1,0 +1,9 @@
+.ipynb_checkpoints/
+__pycache__/
+.DS_Store
+.vscode/
+.env
+
+# Benchmark run artefacts (generations, judge verdicts, checkpoints)
+benchmark_results/
+sonuclar/

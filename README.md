@@ -34,14 +34,21 @@ The model answers with a `<think>` reasoning block followed by the answer, in Tu
 | --- | --- |
 | [`Seasoned_Advice_LoRA_Finetune.ipynb`](Seasoned_Advice_LoRA_Finetune.ipynb) | Fine-tunes this adapter with Unsloth on the Seasoned Advice dataset. |
 | [`MMLU_Benchmark_Colab.ipynb`](MMLU_Benchmark_Colab.ipynb) | General-knowledge benchmark (Turkish MMLU, 6,200 questions) — base vs. fine-tuned. |
-| [`Seasoned_Advice_Benchmark_Colab.ipynb`](Seasoned_Advice_Benchmark_Colab.ipynb) | Domain benchmark on a held-out slice of the model's own fine-tuning data — base vs. fine-tuned. |
-| [`Multi_Model_Benchmark_Colab.ipynb`](Multi_Model_Benchmark_Colab.ipynb) | The same held-out benchmark widened to seven models across six families, judged as a full round robin. |
+| [`Multi_Model_Benchmark_Colab.ipynb`](Multi_Model_Benchmark_Colab.ipynb) | Domain benchmark on a held-out slice of the training corpus: five models across three families, judged as a full round robin. |
 | [`Qwen3_5_(4B)_Vision.ipynb`](Qwen3_5_(4B)_Vision.ipynb) | Unsloth's official Qwen3.5 (4B) Vision example notebook, kept for reference — the fine-tuning notebook above was adapted from it. Not this project's own work. |
 
 ## Limitations
 
-Narrow domain, 1,000 examples. Source answers are community-written and not fact-checked -
+Narrow domain, 1,000 examples. Source answers are community-written and not fact-checked —
 do not rely on this model for food-safety decisions.
+
+**The adapter makes the model answer more briefly.** It averages ~860 characters against the base
+model's ~3,300, closely matching the ~990 of the human reference answers it was trained on. That is
+what it was trained to do, and it is why it scores above its base on proximity to the reference. It
+is also why a judge scoring for comprehensiveness ranks it below its base: in the round robin below
+it places 4th of 5 and loses to its own base 10–85–5. If you want the most thorough cooking answer
+available at this size, use the base model. If you want an answer in the register of the source
+corpus, use this one.
 
 ## Licence
 
@@ -164,35 +171,69 @@ The fine-tuned model performs on par with its base (67.31% vs. 67.23%, a +0.08 p
 
 </details>
 
-## 🍳 Custom Domain Benchmark — Seasoned Advice (held-out)
+## 🏆 Multi-Model Comparison — 5 models, 3 families
 
-A benchmark built specifically for this model's fine-tuned domain (bilingual cooking/food-science advice), evaluated on **100 held-out question/answer pairs** (50 English, 50 Turkish) scraped fresh from [cooking.stackexchange.com](https://cooking.stackexchange.com) — verified to have zero overlap with the 500 pairs used in training (see [dataset provenance](https://huggingface.co/datasets/Erenyanic/seasoned-advice-dataset)). Thinking mode was left on (the model's trained persona); the `<think>` block was stripped before scoring against the real, human-written reference answer.
+Turkish MMLU measures general knowledge. This measures the thing the adapter was actually trained for, on **100 held-out question/answer pairs** (50 English, 50 Turkish) scraped fresh from [cooking.stackexchange.com](https://cooking.stackexchange.com) and verified to have zero overlap with the 500 pairs used in training (see [dataset provenance](https://huggingface.co/datasets/Erenyanic/seasoned-advice-dataset)). Thinking mode is left on — the model's trained persona — and the `<think>` block is stripped before the answer is scored. **5 models across 3 families** were compared. Every model in it supports Turkish officially, which is a requirement rather than a preference: half the benchmark is Turkish, and a model without that support does not answer worse so much as fail to stop — one candidate dropped from an earlier draft averaged 8 seconds per English question and 69 per Turkish one, running to the token ceiling every time. Every model answered the same 100 questions, loaded in 4-bit at the same 2624-token budget with greedy decoding, and the judge ran a full round robin — all 10 pairs × 100 questions = 1,000 judgements, candidate order randomized per pair.
 
-### Semantic similarity to reference answer
+| # | Model | Family | Params | Thinking | Judge win rate | W–L–T | Reference proximity | Mean answer | Forced close |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `Qwen3.5-4B` | Alibaba | 4B | yes | 83.3% | 325–65–10 | 0.581 | 3326 ch | 61% |
+| 2 | `gemma-3-4b-it` | Google | 4B | no | 53.6% | 209–181–10 | 0.587 | 3310 ch | 0% |
+| 3 | `Qwen3-4B-Instruct-2507` | Alibaba | 4B | no | 52.0% | 199–184–17 | 0.531 | 4738 ch | 0% |
+| 4 | **⭐ `qwen3.5-4b-seasoned-advice-lora`** | Alibaba (this work) | 4B | yes | 36.5% | 139–242–19 | 0.590 | 862 ch | 38% |
+| 5 | `Phi-4-mini-instruct` | Microsoft | 3.8B | no | 23.5% | 89–289–22 | 0.592 | 3925 ch | 0% |
 
-| Model | Overall | English | Turkish |
-|---|---|---|---|
-| Base — `unsloth/Qwen3.5-4B` | 0.583 | 0.584 | 0.582 |
-| Fine-tuned — `qwen3.5-4b-seasoned-advice-lora` | 0.662 | 0.644 | 0.679 |
-
-### LLM-judge — blind pairwise comparison
-
-DeepSeek (`deepseek-v4-pro`) judged each of the 100 questions blind, with candidate order randomized, on practical correctness, food-safety accuracy, actionable specificity, and tone.
-
-| Outcome | Count | Share |
-|---|---|---|
-| Fine-tuned wins | 44 | 44% |
-| Base wins | 46 | 46% |
-| Ties | 10 | 10% |
+*Ordered by judge win rate, which excludes ties. **Reference proximity** is mean cosine similarity to the human reference answer — a measure of how close a model's content and register sit to the source corpus, not of how good its answer is; the judge column carries the quality claim. Mean answer length counts the final answer only, with any reasoning block stripped. Forced close is the share of rows whose reasoning ran past its 1600-token budget and had the block closed for it; non-thinking models are 0% by definition.*
 
 ### Interpretation
 
-**The two metrics disagree, and that disagreement is the result.**
+**The two metrics rank the models almost in reverse, and that is the finding.** On the judge the fine-tune places 4 of 5 at 36.5%, and its own base tops the table at 83.3%, beating it 85–10–5 head to head. On proximity to the human reference the order flips: the fine-tune places 2 at 0.590, above the base at 0.581.
 
-Semantic similarity to the human reference rose by +0.079 (0.583 to 0.662), and the gain holds in both languages — +0.061 in English, +0.097 in Turkish. The fine-tuned model's answers land measurably closer to the human ones.
+Answer length explains the split. The human references average 987 characters; the fine-tuned model writes 862, almost exactly matching them, while the base writes 3326 — more than three times the reference. The adapter learned the corpus it was given: Stack Exchange answers are short and direct, and after 1,000 examples the model answers that way too. That is precisely what raises its proximity score and what the judge marks down, scoring as it does on practical correctness, food-safety accuracy, actionable specificity and tone — criteria a longer answer has more room to satisfy.
 
-The judge, meanwhile, found no quality difference: 44 wins out of 90 decisive comparisons (48.9%, two-sided binomial p = 0.92) is indistinguishable from a coin flip. That sample is small enough to bound the effect rather than rule it out — a genuine 55% win rate would have been detected only about 15% of the time — so this is evidence of no *large* quality gap, not proof of none.
+**This is not the judge preferring length.** Across all 961 decisive verdicts the longer answer won 50.2% of the time (two-sided binomial p = 0.95), indistinguishable from a coin flip, and the per-pair direction reverses rather than leaning one way. Length does not order this table at all: the wordiest model placed third, the second-wordiest placed last, and the two that finished first and second sit in the middle of the range. The fine-tune's placing is a real judgement of its answers, not an artefact of their size.
 
-Together they describe what a 500-example fine-tune on a style-consistent corpus should do: the adapter moved the answers towards the dataset's content and register without making them better or worse as cooking advice. The base model already answers cooking questions competently, leaving little quality headroom; what it lacked was this corpus's particular voice. The larger Turkish gain fits Turkish being the thinner side of the base model's coverage. Read with the MMLU result above, all three measurements agree: specialization shifted style, preserved general knowledge, and traded away no answer quality.
+So the adapter did not fail to learn; it learned a target this judge does not reward. Whether that trade is worth making depends on the goal: it is a loss if the aim is the most comprehensive cooking answer available, and closer to a success if the aim is to answer in the voice of the source corpus. Read with the Turkish MMLU result above, the picture is consistent — the adapter changed how the model answers without damaging what it knows.
 
-*Caveat on method:* a single LLM judge is a cheap proxy for human preference, not a substitute. Position bias was controlled by randomizing candidate order, and judge and candidates come from different model families, but verbosity bias was not controlled and no human validation was run. The similarity metric is reported alongside it for that reason.
+> **On mixing reasoning and non-reasoning models.** 2 of these 5 run with a thinking step and 3 do not, and each was left in its default configuration. Ranking them together is normal practice — public leaderboards do the same — but it measures models *as they ship*, not at equal inference compute. The judge never sees the reasoning, only the final answer, so extra thinking earns credit solely through the answer it produces.
+
+> **On the proximity metric.** The embedding model reads at most 512 tokens, so the wordier models are compared on their opening rather than their whole answer; the share of each model's text that reached the encoder is listed below. An earlier version of this run left the encoder at its default 128 tokens, which cut the longest answers to about a seventh of their length and reversed the proximity ranking — the figures here are from the corrected pass. Proximity is reported beside the judge for this reason, never as a standalone ranking.
+
+<details><summary><b>Reference proximity by language, and how much text was encoded</b></summary>
+
+| Model | English | Turkish | Difference | Encoded |
+|---|---|---|---|---|
+| `Phi-4-mini-instruct` | 0.605 | 0.578 | -0.027 | 72% |
+| **⭐ `qwen3.5-4b-seasoned-advice-lora`** | 0.602 | 0.578 | -0.025 | 94% |
+| `gemma-3-4b-it` | 0.527 | 0.647 | +0.120 | 62% |
+| `Qwen3.5-4B` | 0.543 | 0.619 | +0.076 | 57% |
+| `Qwen3-4B-Instruct-2507` | 0.512 | 0.550 | +0.038 | 41% |
+
+*Ordered by proximity. Difference is Turkish minus English. Encoded is the share of the average answer that fitted inside the embedding model's 512-token window.*
+
+</details>
+
+<details><summary><b>Head-to-head matrix (row model's wins–losses–ties against each column)</b></summary>
+
+| | Qwen3.5-4B | gemma-3-4b-it | Qwen3-4B-Instruct-2507 | qwen3.5-4b-seasoned-advice-lora | Phi-4-mini-instruct |
+|---|---|---|---|---|---|
+| **Qwen3.5-4B** | — | 77–20–3 | 73–26–1 | 85–10–5 | 90–9–1 |
+| **gemma-3-4b-it** | 20–77–3 | — | 53–43–4 | 60–38–2 | 76–23–1 |
+| **Qwen3-4B-Instruct-2507** | 26–73–1 | 43–53–4 | — | 58–40–2 | 72–18–10 |
+| **qwen3.5-4b-seasoned-advice-lora** | 10–85–5 | 38–60–2 | 40–58–2 | — | 51–39–10 |
+| **Phi-4-mini-instruct** | 9–90–1 | 23–76–1 | 18–72–10 | 39–51–10 | — |
+
+</details>
+
+<details><summary><b>Judging cost</b></summary>
+
+| | |
+|---|---|
+| Requests | 1,001 |
+| Tokens | 3,775,629 |
+| Cost | $1.74 USD |
+
+*`deepseek-v4-pro` with thinking enabled, 8 concurrent workers. The request count exceeds the judgement count because failed calls are retried.*
+
+</details>
+

@@ -35,6 +35,7 @@ The model answers with a `<think>` reasoning block followed by the answer, in Tu
 | [`Seasoned_Advice_LoRA_Finetune.ipynb`](Seasoned_Advice_LoRA_Finetune.ipynb) | Fine-tunes this adapter with Unsloth on the Seasoned Advice dataset. |
 | [`MMLU_Benchmark_Colab.ipynb`](MMLU_Benchmark_Colab.ipynb) | General-knowledge benchmark (Turkish MMLU, 6,200 questions) — base vs. fine-tuned. |
 | [`Seasoned_Advice_Benchmark_Colab.ipynb`](Seasoned_Advice_Benchmark_Colab.ipynb) | Domain benchmark on a held-out slice of the model's own fine-tuning data — base vs. fine-tuned. |
+| [`Multi_Model_Benchmark_Colab.ipynb`](Multi_Model_Benchmark_Colab.ipynb) | The same held-out benchmark widened to seven models across six families, judged as a full round robin. |
 | [`Qwen3_5_(4B)_Vision.ipynb`](Qwen3_5_(4B)_Vision.ipynb) | Unsloth's official Qwen3.5 (4B) Vision example notebook, kept for reference — the fine-tuning notebook above was adapted from it. Not this project's own work. |
 
 ## Limitations

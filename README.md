@@ -37,6 +37,55 @@ The model answers with a `<think>` reasoning block followed by the answer, in Tu
 | [`Multi_Model_Benchmark_Colab.ipynb`](Multi_Model_Benchmark_Colab.ipynb) | Domain benchmark on a held-out slice of the training corpus: five models across three families, judged as a full round robin. |
 | [`Qwen3_5_(4B)_Vision.ipynb`](Qwen3_5_(4B)_Vision.ipynb) | Unsloth's official Qwen3.5 (4B) Vision example notebook, kept for reference — the fine-tuning notebook above was adapted from it. Not this project's own work. |
 
+## Chat template
+
+The repo carries two templates:
+
+| File | Origin |
+| --- | --- |
+| [`chat_template.jinja`](chat_template.jinja) | Written by hand for this adapter. Loaded by default, since this is the filename `AutoProcessor` / `AutoTokenizer` pick up. |
+| [`chat_template.base.jinja`](chat_template.base.jinja) | The stock template, inherited verbatim from `unsloth/Qwen3.5-4B`. Kept for reference and as the baseline the hand-written one is diffed against. |
+
+They render identical output (see the verification below), so which one is active makes no
+difference to the model — the second is here to show what was inherited versus what was authored.
+
+The hand-written template emits the Qwen3.5 ChatML grammar the adapter was trained through —
+inventing new delimiters would produce tokens the model has never seen, so the template is custom
+code against a fixed wire format, not a custom format:
+
+```
+<|im_start|>system\n{system}<|im_end|>\n
+<|im_start|>user\n{question}<|im_end|>\n
+<|im_start|>assistant\n<think>\n{reasoning}\n</think>\n\n{answer}<|im_end|>\n
+```
+
+What it handles:
+
+| | |
+| --- | --- |
+| **Roles** | `system` / `developer` (leading ones merged into one turn), `user`, `assistant`, `tool`. An unknown role raises. |
+| **Content shapes** | Plain strings *and* the `[{"type": "text", "text": ...}]` part lists the training rows use. Image and video parts render as `<\|vision_start\|><\|image_pad\|><\|vision_end\|>`, since the base is a VL checkpoint. |
+| **Reasoning** | Read from a `reasoning_content` field or parsed out of an inline `<think>...</think>`. Following Qwen3.5, only the turn after the most recent user question keeps its reasoning; older traces are dropped so they don't accumulate. `add_generation_prompt` opens a `<think>` block, and `enable_thinking=False` emits a closed empty pair to suppress it. |
+| **Tool calling** | A `tools` list renders a `<tools>` manual into the system turn. Calls use the `<tool_call><function=name><parameter=x>` XML form — the form this model family was trained on, *not* the JSON-in-`<tool_call>` variant seen in other Qwen templates. Results come back as `<tool_response>` folded into a user turn, with consecutive results sharing one turn. A user turn that is only a `<tool_response>` doesn't count as a new question for the reasoning rule above. |
+
+[`test_chat_template.py`](test_chat_template.py) verifies this by rendering the same message sets
+through this template and the stock one from `unsloth/Qwen3.5-4B`, then diffing the output byte for
+byte: 18 hand-built cases (system merging and placement, multi-turn, both content shapes, tool calls
+and responses, thinking on/off, vision parts) plus all 1,000 training rows in both generation modes.
+All 2,018 renders match, so the adapter's behaviour is unchanged. Rendering runs under Jinja's
+`ImmutableSandboxedEnvironment`, the same sandbox `transformers` applies.
+
+Two behaviours deliberately do *not* copy the stock template. Both are asserted as differences in the
+test, so neither can quietly regress:
+
+- An **unrecognised role raises** rather than being silently dropped from the conversation.
+- **Three or more leading system turns are all merged**; the stock template merges the first two and
+  discards the rest.
+
+```
+python test_chat_template.py
+```
+
 ## Limitations
 
 Narrow domain, 1,000 examples. Source answers are community-written and not fact-checked —

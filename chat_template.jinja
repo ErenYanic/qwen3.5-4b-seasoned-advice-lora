@@ -1,0 +1,209 @@
+{#-
+    Chat template for qwen3.5-4b-seasoned-advice-lora.
+
+    The adapter was trained through the Qwen3.5 ChatML grammar, so this template
+    reproduces that wire format exactly:
+
+        <|im_start|>{role}\n{content}<|im_end|>\n
+
+    Roles handled: system / developer (merged into one leading turn), user,
+    assistant (with an optional <think> reasoning block and optional tool calls),
+    and tool (folded back into a user turn as <tool_response>).
+
+    Variables read: messages, tools, add_generation_prompt, enable_thinking,
+    add_vision_id.
+-#}
+
+{#- ----------------------------------------------------------------------
+    Content rendering.
+
+    Training rows carry content as a list of parts, e.g.
+        [{"type": "text", "text": "..."}]
+    while most inference callers pass a plain string. Both must work, so every
+    read of a message body goes through this macro. The base model is a VL
+    checkpoint, so image and video parts are rendered as their pad tokens.
+------------------------------------------------------------------------- #}
+{%- set image_count = namespace(value=0) %}
+{%- set video_count = namespace(value=0) %}
+
+{%- macro render_content(content, count_media, in_system=false) %}
+    {%- if content is string %}
+        {{- content }}
+    {%- elif content is none or content is undefined %}
+        {{- '' }}
+    {%- elif content is iterable and content is not mapping %}
+        {%- for part in content %}
+            {%- if 'image' in part or 'image_url' in part or part.type == 'image' %}
+                {%- if in_system %}
+                    {{- raise_exception('System message cannot contain images.') }}
+                {%- endif %}
+                {%- if count_media %}
+                    {%- set image_count.value = image_count.value + 1 %}
+                {%- endif %}
+                {%- if add_vision_id %}
+                    {{- 'Picture ' ~ image_count.value ~ ': ' }}
+                {%- endif %}
+                {{- '<|vision_start|><|image_pad|><|vision_end|>' }}
+            {%- elif 'video' in part or part.type == 'video' %}
+                {%- if in_system %}
+                    {{- raise_exception('System message cannot contain videos.') }}
+                {%- endif %}
+                {%- if count_media %}
+                    {%- set video_count.value = video_count.value + 1 %}
+                {%- endif %}
+                {%- if add_vision_id %}
+                    {{- 'Video ' ~ video_count.value ~ ': ' }}
+                {%- endif %}
+                {{- '<|vision_start|><|video_pad|><|vision_end|>' }}
+            {%- elif 'text' in part %}
+                {{- part.text }}
+            {%- else %}
+                {{- raise_exception('Unexpected item type in content.') }}
+            {%- endif %}
+        {%- endfor %}
+    {%- else %}
+        {{- raise_exception('Unexpected content type.') }}
+    {%- endif %}
+{%- endmacro %}
+
+{%- if not messages %}
+    {{- raise_exception('No messages provided.') }}
+{%- endif %}
+
+{#- ----------------------------------------------------------------------
+    System turn.
+
+    Leading system / developer messages are collapsed into a single system turn
+    joined by newlines; any that appear later in the list are ignored. When
+    tools are supplied the tool manual owns that turn and the caller's system
+    text is appended after it.
+------------------------------------------------------------------------- #}
+{%- set sys = namespace(text='', seen=0, ended=false) %}
+{%- for message in messages %}
+    {%- if not sys.ended %}
+        {%- if message.role in ['system', 'developer'] %}
+            {%- set body = render_content(message.content, false, true) | trim %}
+            {%- set sys.text = (sys.text + '\n' + body) if sys.seen > 0 else body %}
+            {%- set sys.seen = sys.seen + 1 %}
+        {%- else %}
+            {%- set sys.ended = true %}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
+{%- set merged_system = sys.text %}
+
+{%- if tools and tools is iterable and tools is not mapping %}
+    {{- '<|im_start|>system\n' }}
+    {{- "# Tools\n\nYou have access to the following functions:\n\n<tools>" }}
+    {%- for tool in tools %}
+        {{- "\n" }}
+        {{- tool | tojson }}
+    {%- endfor %}
+    {{- "\n</tools>" }}
+    {{- '\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>' }}
+    {%- if merged_system %}
+        {{- '\n\n' + merged_system }}
+    {%- endif %}
+    {{- '<|im_end|>\n' }}
+{%- elif merged_system %}
+    {{- '<|im_start|>system\n' + merged_system + '<|im_end|>\n' }}
+{%- endif %}
+
+{#- ----------------------------------------------------------------------
+    Reasoning visibility.
+
+    Qwen3.5 keeps the <think> block only on assistant turns that follow the
+    most recent real user question; reasoning from earlier turns is dropped so
+    it does not accumulate in the context. A user turn that is nothing but a
+    <tool_response> is part of an ongoing tool loop, not a new question, so it
+    does not reset the mark.
+------------------------------------------------------------------------- #}
+{%- set ns = namespace(in_tool_loop=true, last_query_index=messages | length - 1) %}
+{%- for message in messages | reverse %}
+    {%- set index = (messages | length - 1) - loop.index0 %}
+    {%- if ns.in_tool_loop and message.role == 'user' %}
+        {%- set body = render_content(message.content, false) | trim %}
+        {%- if not (body.startswith('<tool_response>') and body.endswith('</tool_response>')) %}
+            {%- set ns.in_tool_loop = false %}
+            {%- set ns.last_query_index = index %}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
+
+{#- ----------------------------------------------------------------------
+    Conversation turns.
+------------------------------------------------------------------------- #}
+{%- for message in messages %}
+    {%- set content = render_content(message.content, true) | trim %}
+
+    {%- if message.role == 'user' %}
+        {{- '<|im_start|>user\n' + content + '<|im_end|>\n' }}
+
+    {%- elif message.role == 'assistant' %}
+        {#- Reasoning may arrive in its own field, or inline as <think>...</think>. #}
+        {%- set reasoning = namespace(text='') %}
+        {%- if message.reasoning_content is string %}
+            {%- set reasoning.text = message.reasoning_content %}
+        {%- elif '</think>' in content %}
+            {%- set reasoning.text = content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n') %}
+            {%- set content = content.split('</think>')[-1].lstrip('\n') %}
+        {%- endif %}
+
+        {%- if loop.index0 > ns.last_query_index %}
+            {{- '<|im_start|>assistant\n<think>\n' + reasoning.text | trim + '\n</think>\n\n' + content }}
+        {%- else %}
+            {{- '<|im_start|>assistant\n' + content }}
+        {%- endif %}
+
+        {%- if message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}
+            {%- for tool_call in message.tool_calls %}
+                {#- OpenAI-style callers nest the payload under .function. #}
+                {%- if tool_call.function is defined %}
+                    {%- set tool_call = tool_call.function %}
+                {%- endif %}
+                {%- if not loop.first %}
+                    {{- '\n' }}
+                {%- elif content | trim %}
+                    {{- '\n\n' }}
+                {%- endif %}
+                {{- '<tool_call>\n<function=' + tool_call.name + '>\n' }}
+                {%- if tool_call.arguments is mapping %}
+                    {%- for name in tool_call.arguments %}
+                        {%- set value = tool_call.arguments[name] %}
+                        {{- '<parameter=' + name + '>\n' }}
+                        {{- value | tojson | safe if value is mapping or (value is sequence and value is not string) else value | string }}
+                        {{- '\n</parameter>\n' }}
+                    {%- endfor %}
+                {%- endif %}
+                {{- '</function>\n</tool_call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+
+    {%- elif message.role == 'tool' %}
+        {#- Consecutive tool results share one user turn. #}
+        {%- if not loop.previtem or loop.previtem.role != 'tool' %}
+            {{- '<|im_start|>user' }}
+        {%- endif %}
+        {{- '\n<tool_response>\n' + content + '\n</tool_response>' }}
+        {%- if loop.last or loop.nextitem.role != 'tool' %}
+            {{- '<|im_end|>\n' }}
+        {%- endif %}
+
+    {%- elif message.role not in ['system', 'developer'] %}
+        {{- raise_exception('Unknown role: ' ~ message.role) }}
+    {%- endif %}
+{%- endfor %}
+
+{#- ----------------------------------------------------------------------
+    Generation prompt. Opening <think> invites reasoning; an empty pair
+    suppresses it when enable_thinking is explicitly false.
+------------------------------------------------------------------------- #}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+    {%- if enable_thinking is defined and enable_thinking is false %}
+        {{- '<think>\n\n</think>\n\n' }}
+    {%- else %}
+        {{- '<think>\n' }}
+    {%- endif %}
+{%- endif %}
